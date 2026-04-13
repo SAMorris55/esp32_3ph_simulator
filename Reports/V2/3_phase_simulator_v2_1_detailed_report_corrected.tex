@@ -1,0 +1,457 @@
+\documentclass[11pt]{article}
+
+\usepackage[margin=1in]{geometry}
+\usepackage{fancyhdr}
+\usepackage{amsmath,amssymb}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric}
+\usepackage{float}
+\usepackage{array}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{listings}
+\usepackage{xcolor}
+\usepackage{enumitem}
+\usepackage{hyperref}
+\usepackage{titlesec}
+
+\hypersetup{
+    colorlinks=true,
+    linkcolor=blue,
+    urlcolor=blue
+}
+
+\pagestyle{fancy}
+\fancyhf{}
+\renewcommand{\headrulewidth}{0pt}
+\renewcommand{\footrulewidth}{0.4pt}
+\lfoot{\parbox[t]{3.0in}{\raggedright ChatGPT generated for Steven Morris\\04/12/26 21:35}}
+\rfoot{\thepage}
+
+\title{3-Phase Simulator V2.1 \newline Detailed Engineering Report}
+\author{}
+\date{}
+
+\lstset{
+    basicstyle=\ttfamily\small,
+    frame=single,
+    breaklines=true,
+    columns=fullflexible,
+    keepspaces=true
+}
+
+\begin{document}
+\maketitle
+
+\section{Introduction}
+
+This report documents the engineering investigation and refinement of the 3-phase simulator Version 2.1. The work focused on timer interrupt headroom, analysis of occasional apparent ``double pulse'' behavior, mitigation of ADC-related interference, implementation of staggered potentiometer reading, discretization of control settings, development of a mathematically grounded phase/power-factor table, and identification of future interrupt-service-routine cleanup opportunities.
+
+The simulator architecture uses an ESP32 timer interrupt to update waveform values at a fixed cadence and MCPWM hardware to generate six PWM streams corresponding to three voltages and three currents. The overall objective of this work was to confirm that the timing foundation is sound and to move slow or blocking operations out of the interrupt path.
+
+\section{Purpose and Results of ISR Slack Measurements}
+
+\subsection{Purpose}
+
+The purpose of interrupt-service-routine slack measurement is to determine how much timing margin exists between interrupt execution time and interrupt arrival period. In a real-time waveform synthesizer, this is a critical measurement because it answers the following questions:
+
+\begin{itemize}[leftmargin=1.5em]
+\item Is the ISR executing quickly enough to complete before the next timer event?
+\item Is there sufficient headroom for small future additions?
+\item Are any observed anomalies caused by an overloaded ISR, or by some other part of the program?
+\end{itemize}
+
+If the ISR consumes too much of the interrupt interval, the design can become unstable, jittery, or subject to overrun. If the ISR occupies only a small fraction of the interrupt interval, then the waveform generation core can be considered healthy and the investigation can shift to other causes.
+
+\subsection{Measurement Method}
+
+The baseline method used for slack measurement was to toggle a test GPIO high at ISR entry and low at ISR exit. The pulse width therefore represented ISR execution time, and the spacing between pulses represented interrupt period.
+
+\subsection{Measured Results}
+
+The measured baseline values were:
+
+\begin{itemize}[leftmargin=1.5em]
+\item ISR execution time: approximately 4.05~\(\mu\text{s}\)
+\item Interrupt period: approximately 26~\(\mu\text{s}\)
+\end{itemize}
+
+Therefore, the slack is:
+
+\begin{equation}
+t_{\text{slack}} = t_{\text{period}} - t_{\text{ISR}}
+= 26 - 4.05 = 21.95~\mu\text{s}
+\end{equation}
+
+The fractional ISR occupancy is:
+
+\begin{equation}
+\frac{t_{\text{ISR}}}{t_{\text{period}}} =
+\frac{4.05}{26} \approx 0.156
+\end{equation}
+
+So the ISR occupies about 15.6\% of the available interrupt slot, leaving approximately 84.4\% margin.
+
+\subsection{Interpretation}
+
+This is a strong result. It shows that the ISR itself is not close to overload. The waveform-generation engine has substantial timing headroom. This conclusion was important because it eliminated the ISR as the primary suspect in later timing anomalies.
+
+\section{Block Diagram of the Simulator Architecture}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+    node distance=1.35cm and 1.7cm,
+    block/.style={rectangle, draw, rounded corners, align=center, minimum width=2.2in, minimum height=0.55in},
+    line/.style={-{Latex[length=2mm]}}
+]
+\node[block] (pots) {Potentiometers and Switches\\Voltage / Current / Phase / Swap / Loss};
+\node[block, below=of pots] (loop) {Main Loop\\Staggered ADC Reads\\Discretization / Lookup};
+\node[block, below=of loop] (shared) {Shared Control Variables\\Amplitude Levels / Phase Offset};
+\node[block, below=of shared] (isr) {GPTimer ISR\\Indexing / Table Fetch / Scaling / PWM Updates};
+\node[block, below=of isr] (mcpwm) {MCPWM Hardware\\Six PWM Outputs};
+\node[block, below=of mcpwm] (analog) {Filtered Analog Outputs\\3 Voltage Channels + 3 Current Channels};
+
+\draw[line] (pots) -- (loop);
+\draw[line] (loop) -- (shared);
+\draw[line] (shared) -- (isr);
+\draw[line] (isr) -- (mcpwm);
+\draw[line] (mcpwm) -- (analog);
+\end{tikzpicture}
+\caption{High-level signal and control flow for the 3-phase simulator.}
+\end{figure}
+
+\section{Timing Diagram for ISR Execution and Slack}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+    x=0.32in,
+    y=0.5in
+]
+% baseline
+\draw[->] (0,0) -- (12.5,0) node[right] {time};
+% first period
+\draw[thick] (0,1) -- (0,2);
+\draw[thick] (0,2) -- (1.56,2);
+\draw[thick] (1.56,2) -- (1.56,1);
+\draw[thick] (1.56,1) -- (10,1);
+\draw[dashed] (10,0.6) -- (10,2.4);
+
+% second period pulse start
+\draw[thick] (10,1) -- (10,2);
+\draw[thick] (10,2) -- (11.56,2);
+\draw[thick] (11.56,2) -- (11.56,1);
+
+\node at (0.78,2.35) {ISR width};
+\node at (5.8,1.35) {Slack / idle time};
+\node at (5,-0.35) {26 \(\mu\text{s}\) interrupt period};
+\node at (0.78,0.55) {4.05 \(\mu\text{s}\)};
+\end{tikzpicture}
+\caption{Baseline ISR timing showing execution pulse width and slack within one interrupt period.}
+\end{figure}
+
+\section{Full Explanation of \texttt{analogRead()} Problems and the Apparent Double-Pulse Phenomenon}
+
+\subsection{Observed Behavior}
+
+During testing, an occasional phenomenon was seen on the GPIO timing monitor: roughly once in a while, one pulse appeared to be missing and the following pulse appeared to be doubled or closely paired. The actual synthesized analog waveform did not show an obvious corresponding defect.
+
+This created an important diagnostic question: was the timer truly double-triggering, or was something else affecting the timing probe?
+
+\subsection{Root Cause}
+
+The key observation was that when all \texttt{analogRead()} calls were removed from \texttt{loop()}, the baseline ISR timing was clean. When rapid, repeated ADC reads were reintroduced, the apparent timing irregularity returned. When the ADC reads were slowed and staggered, the problem disappeared again.
+
+This indicates that the anomaly is associated with \texttt{analogRead()} activity rather than with the timer core.
+
+On the ESP32, \texttt{analogRead()} is a blocking oneshot ADC conversion. That means:
+
+\begin{itemize}[leftmargin=1.5em]
+\item the foreground code waits while the conversion is performed,
+\item the ADC call is relatively slow compared with ordinary arithmetic or GPIO writes,
+\item repeated back-to-back ADC calls can produce noticeable bursts of CPU activity and latency.
+\end{itemize}
+
+\subsection{Why the Waveform Was Not Obviously Damaged}
+
+The analog waveform did not appear to be seriously affected because the PWM hardware continues running autonomously between compare-value updates. Even if one interrupt is serviced a little late and the next one arrives a little sooner relative to the scope marker, the averaged analog output may show little visible disturbance. In other words, the timing marker can exaggerate a small and infrequent timing displacement that is not visually obvious in the filtered waveform.
+
+\subsection{Why the Scope Can Show a ``Double Pulse''}
+
+A simple way to understand the symptom is:
+
+\begin{enumerate}[leftmargin=1.5em]
+\item A normal interrupt edge is delayed slightly by system activity associated with ADC polling.
+\item The next interrupt still occurs according to the underlying periodic timer schedule.
+\item As viewed on the timing GPIO, this can look like one long gap followed by two closer edges.
+\end{enumerate}
+
+The timer is not necessarily producing an actual extra interrupt. Instead, the visible spacing of the marker edges can be perturbed by blocking foreground activity and interrupt latency.
+
+\subsection{Practical Conclusion}
+
+The practical conclusion is not that the pots belong in the ISR. The correct conclusion is that frequent back-to-back ADC oneshot reads are a poor fit for this application when performed continuously. The correct architecture is:
+
+\begin{itemize}[leftmargin=1.5em]
+\item keep waveform generation in the ISR,
+\item keep the ISR deterministic and compact,
+\item read pots outside the ISR,
+\item read them slowly and in staggered fashion.
+\end{itemize}
+
+\section{Staggered Pot Reading Algorithm}
+
+\subsection{Purpose}
+
+The purpose of staggered pot reading is to reduce ADC-induced latency and avoid burst loading. Human-operated controls do not require updates at waveform rates. Even updates every 20~ms to 60~ms are much faster than a user can perceive while turning a knob.
+
+\subsection{Algorithm Description}
+
+Instead of reading all three potentiometers every pass through \texttt{loop()}, the algorithm reads only one channel per service interval. A rotating state variable selects which control is updated.
+
+A representative sequence is:
+
+\begin{itemize}[leftmargin=1.5em]
+\item At \(t = 0\)~ms, read voltage amplitude pot.
+\item At \(t = 20\)~ms, read current amplitude pot.
+\item At \(t = 40\)~ms, read phase pot.
+\item At \(t = 60\)~ms, return to voltage pot.
+\end{itemize}
+
+Thus, each ADC conversion is isolated, and no burst of three back-to-back conversions occurs.
+
+\subsection{Flowchart}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+    node distance=1.2cm,
+    block/.style={rectangle, draw, rounded corners, align=center, minimum width=2.0in, minimum height=0.48in},
+    decision/.style={diamond, draw, aspect=2, align=center},
+    line/.style={-{Latex[length=2mm]}}
+]
+\node[block] (start) {Enter loop()};
+\node[decision, below=of start] (timer) {20 ms elapsed?};
+\node[block, below=of timer, yshift=-0.2cm] (read) {Read one selected pot};
+\node[block, below=of read] (update) {Quantize / map value};
+\node[block, below=of update] (advance) {Advance selector\\0 \(\rightarrow\) 1 \(\rightarrow\) 2 \(\rightarrow\) 0};
+\node[block, right=2.0cm of timer] (skip) {Return / continue loop};
+
+\draw[line] (start) -- (timer);
+\draw[line] (timer) -- node[left] {yes} (read);
+\draw[line] (read) -- (update);
+\draw[line] (update) -- (advance);
+\draw[line] (advance) |- (timer);
+\draw[line] (timer) -- node[above] {no} (skip);
+\end{tikzpicture}
+\caption{Flowchart for staggered potentiometer reading in the main loop.}
+\end{figure}
+
+\subsection{Representative Pseudocode}
+
+\begin{lstlisting}[language=C]
+static uint32_t lastRead = 0;
+static uint8_t which = 0;
+
+if (millis() - lastRead >= 20) {
+    lastRead = millis();
+
+    switch (which) {
+        case 0:
+            // read and quantize voltage pot
+            break;
+        case 1:
+            // read and quantize current pot
+            break;
+        case 2:
+            // read and quantize phase pot
+            break;
+    }
+
+    which++;
+    if (which >= 3) which = 0;
+}
+\end{lstlisting}
+
+\section{Mathematical Algorithm for Discretization}
+
+\subsection{Need for Discretization}
+
+The objective was to replace continuously variable control settings with fixed, repeatable steps suitable for simulator use. For amplitude, the desired settings were 0\%, 12.5\%, 25\%, \dots, 100\%, which requires 9 total levels.
+
+\subsection{ADC Quantization Formula}
+
+The 12-bit ADC returns integer values from 0 to 4095. To convert that into 9 discrete bins, the following integer mapping is used:
+
+\begin{equation}
+\mathrm{level} = \left\lfloor \frac{\mathrm{raw} \times 9}{4096} \right\rfloor
+\end{equation}
+
+The result is then limited to the range 0 through 8.
+
+\subsection{Amplitude Table}
+
+A lookup table then converts level number into the corresponding 12-bit full-scale multiplier:
+
+\begin{center}
+\begin{tabular}{ccc}
+\toprule
+Level & Percent Full Scale & Scale Value \\
+\midrule
+0 & 0\%   & 0 \\
+1 & 12.5\% & 512 \\
+2 & 25\%  & 1024 \\
+3 & 37.5\% & 1536 \\
+4 & 50\%  & 2048 \\
+5 & 62.5\% & 2559 \\
+6 & 75\%  & 3071 \\
+7 & 87.5\% & 3583 \\
+8 & 100\% & 4095 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+These values are used directly by the ISR scaling expression. The quantization therefore occurs outside the ISR, while the ISR continues to work with a small fixed set of legal amplitude values.
+
+\subsection{Benefits}
+
+The discretization algorithm provides:
+
+\begin{itemize}[leftmargin=1.5em]
+\item repeatable settings,
+\item easy operator interpretation,
+\item reduced susceptibility to noise or knob jitter,
+\item no added floating-point burden in the ISR.
+\end{itemize}
+
+\section{Mathematics of Generation of the Power-Factor Phase Table}
+
+\subsection{From Sample Offset to Phase Angle}
+
+The waveform table contains 96 samples per electrical cycle. Therefore, one sample corresponds to:
+
+\begin{equation}
+\Delta \theta = \frac{360^\circ}{96} = 3.75^\circ
+\end{equation}
+
+If the current waveform is shifted by \(N\) samples relative to voltage, then the phase angle is:
+
+\begin{equation}
+\theta = N \times 3.75^\circ
+\end{equation}
+
+\subsection{Power Factor Relationship}
+
+Power factor is related to phase angle by:
+
+\begin{equation}
+PF = \cos(\theta)
+\end{equation}
+
+Therefore, to create a phase table based on desired power-factor values, the angle is computed from:
+
+\begin{equation}
+\theta = \cos^{-1}(PF)
+\end{equation}
+
+and then converted into samples:
+
+\begin{equation}
+N = \frac{\theta}{3.75^\circ}
+\end{equation}
+
+The final value entered into the phase table is the nearest integer sample offset.
+
+\subsection{Example Calculation}
+
+For \(PF = 0.5\):
+
+\begin{equation}
+\theta = \cos^{-1}(0.5) = 60^\circ
+\end{equation}
+
+Then:
+
+\begin{equation}
+N = \frac{60}{3.75} = 16
+\end{equation}
+
+So a current waveform representing a 0.5 power factor condition at 96 samples per cycle would use a phase-table entry of approximately 16 samples.
+
+\subsection{Leading and Lagging Convention}
+
+A positive or negative sign may then be used to distinguish leading from lagging current. For example:
+
+\begin{itemize}[leftmargin=1.5em]
+\item negative offset: lagging current,
+\item zero offset: unity power factor,
+\item positive offset: leading current.
+\end{itemize}
+
+\subsection{Representative Table Development Method}
+
+A practical approach is:
+
+\begin{enumerate}[leftmargin=1.5em]
+\item Choose desired PF operating points, such as 1.0, 0.95, 0.9, 0.8, 0.7, 0.5.
+\item Compute \(\theta = \cos^{-1}(PF)\) for each value.
+\item Convert each angle to sample offset.
+\item Round to nearest integer.
+\item Arrange the table symmetrically about zero for leading and lagging cases.
+\end{enumerate}
+
+This makes the table purposeful rather than arbitrary.
+
+\section{Potential ISR Cleanup Measures}
+
+The ISR is already healthy, but several cleanup measures remain available if further reduction in execution time or simplification is desired.
+
+\subsection{1. Replace Modulo Operations with Conditional Wrap Logic}
+
+Expressions of the form:
+
+\begin{lstlisting}[language=C]
+vIdxB = (idx + PH120) % SINE_SAMPLES;
+\end{lstlisting}
+
+can be replaced with:
+
+\begin{lstlisting}[language=C]
+vIdxB = idx + PH120;
+if (vIdxB >= SINE_SAMPLES) vIdxB -= SINE_SAMPLES;
+\end{lstlisting}
+
+This often executes faster and is easier to predict in a small fixed-size circular index system.
+
+\subsection{2. Reduce Repeated Clamp Logic}
+
+The ISR currently clamps six output values individually. A small inline helper could simplify the code and reduce repetition.
+
+\subsection{3. Precompute Scaled Waveform Tables}
+
+Since amplitude is now discretized to 9 legal settings, it is possible to precompute waveform values for each legal amplitude level. Then the ISR would fetch values directly from precomputed tables rather than performing multiply/divide operations on every interrupt.
+
+\subsection{4. Minimize Branching Where Practical}
+
+Although some branching is unavoidable for swap and phase-loss functions, repeated or nested branch logic can be simplified if needed.
+
+\subsection{5. Keep All Slow Operations Out of the ISR}
+
+ADC reads, serial printing, and any diagnostic dump activity should remain outside the ISR. This principle has already been validated by measurement.
+
+\subsection{6. Consider Helper Tables for Indexing}
+
+If phase options remain discrete, it may be possible to precompute certain index relationships rather than calculating them repeatedly in the ISR.
+
+\section{Conclusion}
+
+The investigation showed that the timer interrupt core of the 3-phase simulator is sound. Baseline measurements demonstrated an ISR execution time of approximately 4.05~\(\mu\text{s}\) in a 26~\(\mu\text{s}\) interrupt slot, leaving approximately 22~\(\mu\text{s}\) of slack. This is a strong result and confirms that the ISR is not close to overload.
+
+The apparent ``double-pulse'' phenomenon was traced not to a fundamental timer fault, but to the interaction of blocking \texttt{analogRead()} calls with system timing observation. By moving potentiometer reads out of the ISR and implementing a staggered ADC polling algorithm in the main loop, the timing behavior became stable while preserving good control response.
+
+The simulator now has a cleaner architecture: the ISR performs only the time-critical waveform update work, while the main loop performs slow control acquisition and discretization. Amplitude discretization has been implemented in 9 evenly spaced levels from 0\% to 100\%, and the phase table can now be defined systematically in terms of power-factor operating points.
+
+This Version 2.1 state is a solid archive point and a suitable foundation for later ISR cleanup, table precomputation, and future fault-simulation enhancements.
+
+\end{document}

@@ -1,0 +1,152 @@
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{fancyhdr}
+\usepackage{graphicx}
+\usepackage{amsmath}
+\usepackage{tikz}
+\usepackage{float}
+\usepackage{listings}
+\usepackage{titlesec}
+
+\pagestyle{fancy}
+\fancyhf{}
+\rfoot{\thepage}
+\lfoot{ChatGPT generated for Steven Morris\04/11/26 12:00}
+
+\title{3-Phase Simulator V2.1 \newline Detailed Engineering Report}
+\author{}
+\date{}
+
+\begin{document}
+\maketitle
+
+\section{Purpose and Results of ISR Slack Measurement}
+
+The purpose of ISR slack measurement is to determine the execution margin available between interrupt execution time and interrupt period. This ensures reliable real-time performance and identifies headroom for future enhancements.
+
+Measured results:
+\begin{itemize}
+\item ISR execution time: 4.05 $\mu$s
+\item Interrupt period: 26 $\mu$s
+\item Slack: 21.95 $\mu$s
+\item Margin: $\approx 84%$
+\end{itemize}
+
+This confirms that the ISR is efficient and that the waveform generation process is not timing limited.
+
+\section{Timing Diagram}
+
+\begin{center}
+\begin{tikzpicture}
+\draw[->] (0,0) -- (10,0);
+\draw[thick] (0,0.5) -- (1.5,0.5);
+\draw (0.75,0.8) node{ISR};
+\draw[thick] (1.5,0.5) -- (10,0.5);
+\draw (5,0.8) node{Idle / Slack};
+\draw (1.5,-0.5) node{4.05 $\mu$s};
+\draw (6,-0.5) node{21.95 $\mu$s};
+\end{tikzpicture}
+\end{center}
+
+\section{analogRead Behavior and Double Pulse Phenomenon}
+
+The ESP32 \texttt{analogRead()} function is implemented using ADC one-shot mode, which is synchronous and blocking.
+
+Frequent ADC calls introduce latency into the main loop. This can result in occasional delays in interrupt servicing.
+
+Observed behavior:
+\begin{itemize}
+\item One interrupt appears delayed
+\item Next interrupt occurs sooner than expected
+\item Appears as ``double pulse'' on scope
+\end{itemize}
+
+The waveform remains largely unaffected because MCPWM hardware continues operation independently of CPU timing.
+
+\section{Staggered Pot Reading Algorithm}
+
+To avoid ADC-induced latency, a staggered reading approach is used.
+
+\begin{itemize}
+\item One ADC read every 20 ms
+\item Rotate between voltage, current, and phase inputs
+\item Prevents burst blocking
+\end{itemize}
+
+\subsection{Flowchart}
+
+\begin{center}
+\begin{tikzpicture}[node distance=2cm]
+\node (start) [rectangle, draw] {Start};
+\node (check) [rectangle, draw, below of=start] {Check Timer};
+\node (read) [rectangle, draw, below of=check] {Read One Pot};
+\node (update) [rectangle, draw, below of=read] {Update Variable};
+\node (next) [rectangle, draw, below of=update] {Next Pot};
+\draw[->] (start) -- (check);
+\draw[->] (check) -- (read);
+\draw[->] (read) -- (update);
+\draw[->] (update) -- (next);
+\draw[->] (next) |- (check);
+\end{tikzpicture}
+\end{center}
+
+\section{Discretization Mathematics}
+
+ADC range: 0 to 4095 (12-bit)
+
+Mapping to 9 levels:
+\begin{equation}
+\mathrm{level} = \left\lfloor \frac{\mathrm{raw} \times 9}{4096} \right\rfloor
+\end{equation}
+
+Levels correspond to:
+\begin{itemize}
+\item 0%, 12.5%, 25%, ..., 100%
+\end{itemize}
+
+Lookup table implementation removes need for floating point operations.
+
+\section{Power Factor and Phase Table Mathematics}
+
+Each sample corresponds to:
+\begin{equation}
+\frac{360^\circ}{96} = 3.75^\circ
+\end{equation}
+
+Power factor relation:
+\begin{equation}
+PF = \cos(\theta)
+\end{equation}
+
+\begin{equation}
+\theta = \cos^{-1}(PF)
+\end{equation}
+
+Sample offset:
+\begin{equation}
+\text{offset} = \frac{\theta}{3.75}
+\end{equation}
+
+Example:
+\begin{itemize}
+\item PF = 0.5
+\item $\theta = 60^\circ$
+\item offset $\approx 16$ samples
+\end{itemize}
+
+\section{ISR Cleanup Measures}
+
+Potential improvements:
+\begin{itemize}
+\item Replace modulo operations with conditional wrap
+\item Reduce repeated clamp logic
+\item Precompute waveform tables
+\item Minimize arithmetic in ISR
+\item Move all slow operations to loop()
+\end{itemize}
+
+\section{Conclusion}
+
+The system demonstrates strong real-time performance with significant ISR margin. The observed anomalies are attributed to ADC blocking behavior rather than timer faults. The architecture is validated for further expansion and refinement.
+
+\end{document}
