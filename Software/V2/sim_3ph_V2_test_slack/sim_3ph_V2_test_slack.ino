@@ -308,6 +308,7 @@ void loop()
     static uint32_t lastRead = 0;
     static uint8_t which = 0;
     static uint16_t rawPhase = 0;
+    
 
     if (millis() - lastRead >= 20) {
         lastRead = millis();
@@ -332,6 +333,21 @@ void loop()
                 uint8_t level = (rawPhase * 9) / 4096;
                 if (level > 8) level = 8;
                 phaseOffset = phaseTable[level];
+
+                // Serial.print("raw=");
+                // Serial.print(rawPhase);
+
+                // Serial.print("  level=");
+                // Serial.print(level);
+
+                // Serial.print("  offset=");
+                // Serial.print(phaseOffset);
+
+                // Serial.print("  deg=");
+                // Serial.println(phaseOffset * 360.0 / 96.0);
+
+
+
                 break;
            }
         }
@@ -346,18 +362,20 @@ void loop()
     static uint32_t lastPrint = 0;
     if (millis() - lastPrint > 500) {
         lastPrint = millis();
-        Serial.print("V=");
-        Serial.print(voltageScale);
-        Serial.print("  I=");
-        Serial.print(currentScale);
-        Serial.print("  phase=");
-        Serial.print(rawPhase);
-        Serial.print("  offset=");
-        Serial.print(phaseOffset);
-        Serial.print("  swap=");
-        Serial.print(gpio_get_level((gpio_num_t)PHASE_SWAP_PIN) == 0 ? "ON" : "OFF");
-        Serial.print("  loss=");
-        Serial.println(gpio_get_level((gpio_num_t)PHASE_LOSS_PIN) == 0 ? "ON" : "OFF");
+        // Serial.print("V=");
+        // Serial.print(voltageScale);
+        // Serial.print("  I=");
+        // Serial.print(currentScale);
+        // Serial.print("  phase=");
+        // Serial.print(rawPhase);
+        // Serial.print("  offset=");
+        // Serial.print(phaseOffset);
+        // Serial.print("  swap=");
+        // Serial.print(gpio_get_level((gpio_num_t)PHASE_SWAP_PIN) == 0 ? "ON" : "OFF");
+        // Serial.print("  loss=");
+        // Serial.println(gpio_get_level((gpio_num_t)PHASE_LOSS_PIN) == 0 ? "ON" : "OFF");
+
+
     }
     #endif
 
